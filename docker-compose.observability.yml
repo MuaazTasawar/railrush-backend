@@ -1,6 +1,6 @@
 # Observability: Prometheus, Grafana and two exporters. Run together with the main file:
 #   docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d
-# The bootstrap block pins the image digests and generates the passwords into .env.
+# scripts/init-env.ps1 writes the pinned image digests and the passwords into .env.
 # Prometheus has no published port. Grafana is published on 127.0.0.1 only.
 
 x-obs-hardening: &obs-hardening
@@ -21,7 +21,7 @@ x-obs-logging: &obs-logging
 services:
   prometheus:
     logging: *obs-logging
-    image: "${PROMETHEUS_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
+    image: "${PROMETHEUS_IMAGE:?Copy the image lines from deploy/observability-images.env into .env}"
     restart: unless-stopped
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -44,7 +44,7 @@ services:
 
   redis-exporter:
     logging: *obs-logging
-    image: "${REDIS_EXPORTER_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
+    image: "${REDIS_EXPORTER_IMAGE:?Copy the image lines from deploy/observability-images.env into .env}"
     restart: unless-stopped
     environment:
       REDIS_ADDR: "redis://redis:6379"
@@ -53,28 +53,48 @@ services:
     <<: *obs-hardening
     networks: [backend]
 
+  # One-shot: creates the exporter's statistics-only role, or updates its password.
+  monitor-role:
+    logging: *obs-logging
+    image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+    restart: "no"
+    command: ["sh", "/scripts/monitor-role.sh"]
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB}"
+      POSTGRES_EXPORTER_PASSWORD: "${POSTGRES_EXPORTER_PASSWORD}"
+    volumes:
+      - ./deploy/postgres/monitor-role.sh:/scripts/monitor-role.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+    <<: *obs-hardening
+    networks: [backend]
+
   postgres-exporter:
     logging: *obs-logging
-    image: "${POSTGRES_EXPORTER_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
+    image: "${POSTGRES_EXPORTER_IMAGE:?Copy the image lines from deploy/observability-images.env into .env}"
     restart: unless-stopped
     environment:
       DATA_SOURCE_URI: "postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}?sslmode=disable"
       DATA_SOURCE_USER: "railrush_monitor"
-      DATA_SOURCE_PASS: "${POSTGRES_EXPORTER_PASSWORD:?Run the observability bootstrap first}"
+      DATA_SOURCE_PASS: "${POSTGRES_EXPORTER_PASSWORD:?Set POSTGRES_EXPORTER_PASSWORD in .env}"
     depends_on:
-      postgres:
-        condition: service_healthy
+      monitor-role:
+        condition: service_completed_successfully
     mem_limit: 96m
     <<: *obs-hardening
     networks: [backend]
 
   grafana:
     logging: *obs-logging
-    image: "${GRAFANA_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
+    image: "${GRAFANA_IMAGE:?Copy the image lines from deploy/observability-images.env into .env}"
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: "admin"
-      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?Run the observability bootstrap first}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}"
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_SECURITY_DISABLE_GRAVATAR: "true"
@@ -96,7 +116,8 @@ services:
       interval: 15s
       timeout: 5s
       retries: 6
-      start_period: 40s
+      # The first start creates Grafana's database, which takes minutes on a slow disk.
+      start_period: 180s
     mem_limit: 384m
     <<: *obs-hardening
     networks: [monitor, edge]
