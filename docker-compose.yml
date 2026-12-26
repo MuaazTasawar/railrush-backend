@@ -318,6 +318,8 @@ services:
   backup:
     <<: *pg-admin
     profiles: ["backup"]
+    # Root in the container, but BACKUP_DIR usually belongs to another user on the host.
+    cap_add: [DAC_OVERRIDE]
     entrypoint: ["sh", "/scripts/backup.sh"]
     environment: &backup-env
       POSTGRES_USER: "${POSTGRES_USER}"
@@ -331,6 +333,7 @@ services:
   restore-check:
     <<: *pg-admin
     profiles: ["backup"]
+    cap_add: [DAC_OVERRIDE]
     entrypoint: ["sh", "/scripts/restore-check.sh"]
     environment: *backup-env
     volumes:
