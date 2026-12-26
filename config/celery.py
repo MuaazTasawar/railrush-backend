@@ -4,6 +4,8 @@ import os
 from celery import Celery
 from celery.signals import setup_logging
 
+from . import liveness  # noqa: F401  (connects the worker heartbeat)
+
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.prod")
 
 app = Celery("railrush")

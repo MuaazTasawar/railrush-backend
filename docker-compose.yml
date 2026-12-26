@@ -15,8 +15,9 @@ x-app-env: &app-env
   DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:-localhost},web,127.0.0.1"
   DJANGO_ADMIN_URL: "${DJANGO_ADMIN_URL:-admin/}"
   API_DOCS_ENABLED: "false"
-  # Local stack speaks plain HTTP. Set SECURE_SSL_REDIRECT=true in .env once TLS fronts nginx.
+  # Local stack speaks plain HTTP. docker-compose.prod.yml adds HTTPS and switches this on.
   SECURE_SSL_REDIRECT: "${SECURE_SSL_REDIRECT:-false}"
+  CSRF_TRUSTED_ORIGINS: "${CSRF_TRUSTED_ORIGINS:-}"
   # nginx is the single trusted proxy. Without this every client would share one throttle bucket.
   NUM_PROXIES: "1"
   DATABASE_URL: "postgres://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@pgbouncer:6432/${POSTGRES_DB:?Set POSTGRES_DB in .env}"
@@ -36,6 +37,13 @@ x-app-env: &app-env
   # One Redis call per throttle; set false to use DRF's own cache-based throttles.
   FAST_THROTTLES: "${FAST_THROTTLES:-true}"
 
+# Without a limit Docker keeps every log line until the disk is full.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 x-hardening: &hardening
   read_only: true
   tmpfs:
@@ -47,7 +55,8 @@ x-hardening: &hardening
 
 services:
   postgres:
-    image: postgres:16-alpine
+    logging: *logging
+    image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
     restart: unless-stopped
     command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
     environment:
@@ -64,6 +73,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    stop_grace_period: 60s
     mem_limit: 1536m
     shm_size: 256m
     security_opt:
@@ -71,7 +81,8 @@ services:
     networks: [backend]
 
   pgbouncer:
-    image: "${PGBOUNCER_IMAGE:?Run the Phase 2 bootstrap block first (it picks a PgBouncer image)}"
+    logging: *logging
+    image: "${PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.26.0-p0@sha256:b17551c776ef7e5769ef80b956d20f85e2fd25dd8912d31d58f782aad495b711}"
     restart: unless-stopped
     environment:
       DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
@@ -106,7 +117,8 @@ services:
     networks: [backend]
 
   redis:
-    image: redis:7-alpine
+    logging: *logging
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     user: redis
     command: ["redis-server", "/usr/local/etc/redis/redis.conf", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
@@ -126,12 +138,14 @@ services:
 
   # One-shot: applies migrations straight to PostgreSQL (not through PgBouncer) before the app starts.
   migrate:
-    image: railrush-web
+    logging: *logging
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: never
     command: ["python", "manage.py", "migrate", "--noinput"]
     environment:
       <<: *app-env
-      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      # A long migration must not hit the statement timeout. The lock timeout stays: a blocked migration gives up.
+      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?options=-c%20statement_timeout%3D0"
     depends_on:
       postgres:
         condition: service_healthy
@@ -141,10 +155,11 @@ services:
     networks: [backend]
 
   web:
+    logging: *logging
     build:
       context: .
       target: runtime
-    image: railrush-web
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: build
     restart: unless-stopped
     # Phase 8 compares process models by changing these three variables in .env.
@@ -171,6 +186,8 @@ services:
       timeout: 5s
       retries: 6
       start_period: 20s
+    # Longer than gunicorn's graceful_timeout (30 s), so requests in flight finish during a deploy.
+    stop_grace_period: 35s
     mem_limit: 1536m
     pids_limit: 1024
     ulimits:
@@ -181,22 +198,28 @@ services:
     networks: [backend]
 
   worker:
-    image: railrush-web
+    logging: *logging
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: never
     restart: unless-stopped
     command: ["celery", "-A", "config", "worker", "--loglevel=INFO", "--concurrency=2", "--max-tasks-per-child=500"]
-    environment: *app-env
+    environment:
+      <<: *app-env
+      LIVENESS_FILE: /tmp/alive
     depends_on:
       pgbouncer:
         condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "celery -A config inspect ping --timeout 5 > /dev/null 2>&1"]
-      interval: 60s
-      timeout: 15s
+      # Touched with every heartbeat (config/liveness.py). Healthy means: touched within the last minute.
+      test: &alive ["CMD-SHELL", "find /tmp/alive -mmin -1 | grep -q ."]
+      interval: 15s
+      timeout: 5s
       retries: 3
-      start_period: 40s
+      start_period: 60s
+    # Longer than the task time limit (60 s).
+    stop_grace_period: 70s
     mem_limit: 512m
     <<: *hardening
     networks: [backend]
@@ -204,20 +227,30 @@ services:
   # Celery beat: the clock that expires unpaid bookings every 30 seconds. Run exactly one copy.
   # Its schedule file lives in tmpfs because the container filesystem is read-only.
   beat:
-    image: railrush-web
+    logging: *logging
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: never
     restart: unless-stopped
-    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule", "--pidfile="]
-    environment: *app-env
+    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule", "--pidfile=", "--scheduler=config.liveness:LiveScheduler"]
+    environment:
+      <<: *app-env
+      LIVENESS_FILE: /tmp/alive
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: *alive
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     mem_limit: 256m
     <<: *hardening
     networks: [backend]
 
   nginx:
-    image: nginxinc/nginx-unprivileged:stable-alpine
+    logging: *logging
+    image: nginxinc/nginx-unprivileged:stable-alpine@sha256:782bb89768cc87b7f95c18b95baa1af250e5d451f26794f59363540161147c01
     restart: unless-stopped
     ports:
       - "127.0.0.1:${NGINX_HOST_PORT:-8080}:8080"
@@ -251,6 +284,7 @@ services:
   # Runs the whole test suite against real PostgreSQL and Redis:
   #   docker compose --profile test run --rm test
   test:
+    logging: *logging
     build:
       context: .
       target: test

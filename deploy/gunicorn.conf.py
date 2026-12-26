@@ -23,6 +23,9 @@ timeout = 30
 graceful_timeout = 30
 keepalive = 5
 
+# The runtime control socket is not used here, and the read-only filesystem has no place for it.
+control_socket_disable = True
+
 # Restart workers periodically to cap the damage from any slow memory leak.
 max_requests = 2000
 max_requests_jitter = 200
@@ -40,7 +43,7 @@ limit_request_field_size = 8190
 accesslog = "-"
 errorlog = "-"
 loglevel = os.environ.get("LOG_LEVEL", "info").lower()
-access_log_format = '%(h)s "%(m)s %(U)s" %(s)s %(b)s %(L)s'
+access_log_format = '%(h)s "%(m)s %(U)s" %(s)s %(b)s %(L)s id=%({x-request-id}o)s'
 
 # Metrics from all workers are combined through files in this directory (a tmpfs). It must exist before the workers
 # start. A worker's gauge files are marked dead when it exits, which happens regularly because of max_requests.

@@ -1,0 +1,26 @@
+# Production overrides: HTTPS on the public ports, and no silent development defaults.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Needs Docker Compose 2.24.4 or newer (for "!override"). See "Going live" in docs/RUNBOOK.md.
+
+x-prod-env: &prod-env
+  SECURE_SSL_REDIRECT: "true"
+  DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:?Set DJANGO_ALLOWED_HOSTS to the public host name},web,127.0.0.1"
+  # Has to be answered on purpose. "true" means a demo site where nobody pays.
+  PAYMENT_ALLOW_MOCK: "${PAYMENT_ALLOW_MOCK:?Set PAYMENT_ALLOW_MOCK (false for a real site)}"
+
+services:
+  migrate:
+    environment: *prod-env
+  web:
+    environment: *prod-env
+  worker:
+    environment: *prod-env
+  beat:
+    environment: *prod-env
+  nginx:
+    ports: !override
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - ./deploy/nginx/tls.conf:/etc/nginx/tls/tls.conf:ro
+      - "${TLS_CERT_DIR:?Set TLS_CERT_DIR to the folder with fullchain.pem and privkey.pem}:/etc/nginx/certs:ro"
