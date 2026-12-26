@@ -7,6 +7,7 @@ from .base import *
 
 DEBUG = False
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS")  # required, no default
+LOGGING["handlers"]["console"]["formatter"] = env("LOG_FORMAT", default="json")
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
 
 # TLS terminates at Nginx, which forwards X-Forwarded-Proto.

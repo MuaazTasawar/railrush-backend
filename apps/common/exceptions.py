@@ -13,6 +13,7 @@ import logging
 import uuid
 
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db import InterfaceError, OperationalError
 from django.http import Http404
 from redis.exceptions import RedisError
 from rest_framework import exceptions as drf_exceptions
@@ -49,7 +50,7 @@ _STATUS_CODES = {
 }
 
 
-def _envelope(code, message, details=None, reference=None):
+def envelope(code, message, details=None, reference=None):
     body = {"code": code, "message": message}
     if details is not None:
         body["details"] = details
@@ -68,17 +69,19 @@ def _view_name(context):
 
 
 def exception_handler(exc, context):
-    # Redis outage (throttle cache, seat holds, waiting room): tell clients to retry, leak nothing.
-    if isinstance(exc, RedisError):
+    # Redis outage (throttle cache, seat holds, waiting room), or the database is unreachable, out of pooled
+    # connections or past a lock or statement timeout: tell clients to retry, leak nothing.
+    if isinstance(exc, (RedisError, OperationalError, InterfaceError)):
         ref = _reference()
         logger.warning(
-            "Redis unavailable (ref=%s, view=%s, error=%s)",
+            "%s unavailable (ref=%s, view=%s, error=%s)",
+            "Redis" if isinstance(exc, RedisError) else "Database",
             ref,
             _view_name(context),
             exc.__class__.__name__,
         )
         response = Response(
-            _envelope(
+            envelope(
                 "unavailable",
                 DependencyUnavailable.default_detail,
                 reference=ref,
@@ -100,7 +103,7 @@ def exception_handler(exc, context):
             exc_info=exc,
         )
         return Response(
-            _envelope("server_error", "Something went wrong on our side.", reference=ref),
+            envelope("server_error", "Something went wrong on our side.", reference=ref),
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
@@ -131,5 +134,7 @@ def exception_handler(exc, context):
         detail = data.get("detail") if isinstance(data, dict) else None
         message = str(detail) if detail else "The request could not be processed."
 
-    response.data = _envelope(code, message, details=details)
+    if response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+        response["Retry-After"] = "5"
+    response.data = envelope(code, message, details=details)
     return response
