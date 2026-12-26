@@ -99,7 +99,7 @@ services:
 
   pgbouncer:
     logging: *logging
-    image: "${PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.26.0-p0@sha256:b17551c776ef7e5769ef80b956d20f85e2fd25dd8912d31d58f782aad495b711}"
+    image: "${PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c}"
     restart: unless-stopped
     environment:
       DATABASE_URL: "postgres://railrush_app:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB}"
