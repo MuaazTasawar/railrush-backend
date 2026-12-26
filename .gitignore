@@ -10,6 +10,9 @@ venv/
 .env.*
 !.env.example
 
+# Database backups hold personal data
+backups/
+
 # Django
 db.sqlite3
 db.sqlite3-journal

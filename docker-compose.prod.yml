@@ -9,6 +9,9 @@ x-prod-env: &prod-env
   PAYMENT_ALLOW_MOCK: "${PAYMENT_ALLOW_MOCK:?Set PAYMENT_ALLOW_MOCK (false for a real site)}"
 
 services:
+  db-roles:
+    environment:
+      POSTGRES_APP_PASSWORD: "${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD, different from POSTGRES_PASSWORD}"
   migrate:
     environment: *prod-env
   web:

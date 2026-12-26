@@ -76,6 +76,7 @@ try {
     $envLines.Add("POSTGRES_USER=railrush")
     $envLines.Add("POSTGRES_DB=railrush")
     $envLines.Add("POSTGRES_PASSWORD=" + (New-Hex 16))
+    $envLines.Add("POSTGRES_APP_PASSWORD=" + (New-Hex 16))
     $envLines.Add("REDIS_PASSWORD=" + (New-Hex 16))
     $envLines.Add("DJANGO_SECRET_KEY=" + (New-Hex 32))
     $envLines.Add("PAYMENT_WEBHOOK_SECRET=" + (New-Hex 16))
@@ -89,6 +90,7 @@ try {
 
     Test-Compose "Compose: main stack" @("-f", "docker-compose.yml")
     Test-Compose "Compose: main stack with the test profile" @("--profile", "test", "-f", "docker-compose.yml")
+    Test-Compose "Compose: main stack with the backup profile" @("--profile", "backup", "-f", "docker-compose.yml")
     Test-Compose "Compose: with observability" @("-f", "docker-compose.yml", "-f", "docker-compose.observability.yml")
     Test-Compose "Compose: with load-test overrides" @("-f", "docker-compose.yml", "-f", "docker-compose.loadtest.yml")
 

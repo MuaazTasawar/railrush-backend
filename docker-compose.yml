@@ -20,7 +20,8 @@ x-app-env: &app-env
   CSRF_TRUSTED_ORIGINS: "${CSRF_TRUSTED_ORIGINS:-}"
   # nginx is the single trusted proxy. Without this every client would share one throttle bucket.
   NUM_PROXIES: "1"
-  DATABASE_URL: "postgres://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@pgbouncer:6432/${POSTGRES_DB:?Set POSTGRES_DB in .env}"
+  # The app connects with a role that can only read and write rows (deploy/postgres/app-role.sh).
+  DATABASE_URL: "postgres://railrush_app:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@pgbouncer:6432/${POSTGRES_DB:?Set POSTGRES_DB in .env}"
   REDIS_URL: "redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0"
   CELERY_BROKER_URL: "redis://:${REDIS_PASSWORD}@redis:6379/1"
   LOG_LEVEL: "${LOG_LEVEL:-INFO}"
@@ -43,6 +44,21 @@ x-logging: &logging
   options:
     max-size: "20m"
     max-file: "5"
+
+# Containers that administer the database. They connect straight to PostgreSQL as its owner.
+x-pg-admin: &pg-admin
+  logging: *logging
+  image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+  restart: "no"
+  depends_on:
+    postgres:
+      condition: service_healthy
+  mem_limit: 256m
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  networks: [backend]
 
 x-hardening: &hardening
   read_only: true
@@ -69,7 +85,8 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      # Over TCP on purpose: while a new database is being set up, a temporary server answers on the Unix socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -85,7 +102,8 @@ services:
     image: "${PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.26.0-p0@sha256:b17551c776ef7e5769ef80b956d20f85e2fd25dd8912d31d58f782aad495b711}"
     restart: unless-stopped
     environment:
-      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      DATABASE_URL: "postgres://railrush_app:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB}"
+      HEALTH_DB: "${POSTGRES_DB}"
       LISTEN_PORT: "6432"
       AUTH_TYPE: scram-sha-256
       POOL_MODE: transaction
@@ -102,10 +120,10 @@ services:
       LOG_CONNECTIONS: "0"
       LOG_DISCONNECTIONS: "0"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U railrush_app -d \"$$HEALTH_DB\""]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -136,6 +154,19 @@ services:
     <<: *hardening
     networks: [backend]
 
+  # One-shot: creates the application's restricted role, or updates its password.
+  db-roles:
+    <<: *pg-admin
+    command: ["sh", "/scripts/app-role.sh"]
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB}"
+      POSTGRES_APP_USER: railrush_app
+      POSTGRES_APP_PASSWORD: "${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}"
+    volumes:
+      - ./deploy/postgres/app-role.sh:/scripts/app-role.sh:ro
+
   # One-shot: applies migrations straight to PostgreSQL (not through PgBouncer) before the app starts.
   migrate:
     logging: *logging
@@ -147,8 +178,8 @@ services:
       # A long migration must not hit the statement timeout. The lock timeout stays: a blocked migration gives up.
       DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?options=-c%20statement_timeout%3D0"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
     restart: "no"
     mem_limit: 512m
     <<: *hardening
@@ -280,6 +311,31 @@ services:
     security_opt:
       - no-new-privileges:true
     networks: [edge, backend]
+
+  # Full database backup into BACKUP_DIR, and the proof that the newest one can be restored:
+  #   docker compose --profile backup run --rm backup
+  #   docker compose --profile backup run --rm restore-check
+  backup:
+    <<: *pg-admin
+    profiles: ["backup"]
+    entrypoint: ["sh", "/scripts/backup.sh"]
+    environment: &backup-env
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB}"
+      BACKUP_KEEP_DAYS: "${BACKUP_KEEP_DAYS:-14}"
+    volumes:
+      - ./deploy/postgres/backup.sh:/scripts/backup.sh:ro
+      - "${BACKUP_DIR:-./backups}:/backups"
+
+  restore-check:
+    <<: *pg-admin
+    profiles: ["backup"]
+    entrypoint: ["sh", "/scripts/restore-check.sh"]
+    environment: *backup-env
+    volumes:
+      - ./deploy/postgres/restore-check.sh:/scripts/restore-check.sh:ro
+      - "${BACKUP_DIR:-./backups}:/backups:ro"
 
   # Runs the whole test suite against real PostgreSQL and Redis:
   #   docker compose --profile test run --rm test
