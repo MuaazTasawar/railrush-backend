@@ -181,6 +181,6 @@ Start it next to the main stack:
 | PostgresConnectionsHigh | Connection pressure | PgBouncer pools, long transactions |
 
 The PostgreSQL exporter uses the `railrush_monitor` role (read-only `pg_monitor`, 3 connections, 5 s statement
-timeout). If the database volume is ever recreated, rerun the observability bootstrap to create it again.
+timeout). The one-shot service `monitor-role` creates it before every start.
 The tested image digests are recorded in `deploy/observability-images.env`: on a new machine, copy those lines into
 `.env` instead of pulling `:latest` again.

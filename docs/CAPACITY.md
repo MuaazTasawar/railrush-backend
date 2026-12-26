@@ -109,5 +109,4 @@ Cores needed for 35,000 users, from K = 0.3 to K = 0.5 (add at least 2 times hea
 - A soak of at least 30 minutes at the chosen admission rate on production-like hardware.
 - Profiling under gunicorn load (the 4 ms versus 24 ms gap).
 - Making the admission rate adjustable without restarting web (for example from a Redis key).
-- Dependency pins: `requirements/base.txt` uses version ranges, so a rebuild can change versions (it did on 21
-  October). A lock file with hashes would fix that.
+- Repeating these measurements: they were made before Phases 10 to 15.

@@ -68,6 +68,8 @@ From `deploy/nginx/nginx.conf`:
 - **HTTPS** ends here in production (`deploy/nginx/tls.conf`: TLS 1.2 and 1.3, HTTP/2, plain HTTP redirects). Do not end
   TLS at another proxy in front: this nginx decides the client address and the scheme that Django trusts.
 - The address of `web` is looked up again every few seconds, so `web` can be recreated or scaled without touching nginx.
+- Every request to `web` gets a new connection. gunicorn restarts its workers regularly, and with kept-alive connections a
+  request could hit one that was just closing: 22 of 12,000 test requests failed that way across 4 restarts, against none now.
 - Small bodies (64 KB), short timeouts and a method allow-list limit slow-client attacks.
 - There is **no global in-flight cap**: it was tried and rejected (ADR 0008).
 

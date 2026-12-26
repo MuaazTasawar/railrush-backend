@@ -7,6 +7,8 @@ x-prod-env: &prod-env
   DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:?Set DJANGO_ALLOWED_HOSTS to the public host name},web,127.0.0.1"
   # Has to be answered on purpose. "true" means a demo site where nobody pays.
   PAYMENT_ALLOW_MOCK: "${PAYMENT_ALLOW_MOCK:?Set PAYMENT_ALLOW_MOCK (false for a real site)}"
+  # On the standard HTTPS port no extra origin is needed, and the local default must not be trusted here.
+  CSRF_TRUSTED_ORIGINS: "${CSRF_TRUSTED_ORIGINS:-}"
 
 services:
   db-roles:

@@ -83,7 +83,7 @@
                        "targets":  [
                                        {
                                            "refId":  "A",
-                                           "expr":  "sum(rate(django_http_responses_total_by_status_total{status=~\"5..\"}[5m])) / sum(rate(django_http_responses_total_by_status_total[5m]))",
+                                           "expr":  "(sum(rate(django_http_responses_total_by_status_total{status=~\"5..\"}[5m])) or vector(0)) / sum(rate(django_http_responses_total_by_status_total[5m]))",
                                            "legendFormat":  "5xx share",
                                            "datasource":  {
                                                               "type":  "prometheus",
@@ -93,7 +93,9 @@
                                    ],
                        "fieldConfig":  {
                                            "defaults":  {
-                                                            "unit":  "percentunit"
+                                                            "unit":  "percentunit",
+                                                             "min":  0,
+                                                             "max":  1
                                                         },
                                            "overrides":  [
 
@@ -169,7 +171,7 @@
                                        }
                                    ],
                        "fieldConfig":  {
-                                           "defaults":  {
+                                           "defaults":  {"thresholds":  {"mode":  "absolute", "steps":  [{"color":  "green", "value":  null}, {"color":  "red", "value":  1}]},
                                                             "unit":  "short"
                                                         },
                                            "overrides":  [
@@ -203,7 +205,7 @@
                                        }
                                    ],
                        "fieldConfig":  {
-                                           "defaults":  {
+                                           "defaults":  {"thresholds":  {"mode":  "absolute", "steps":  [{"color":  "green", "value":  null}, {"color":  "red", "value":  1}]},
                                                             "unit":  "short"
                                                         },
                                            "overrides":  [
@@ -237,7 +239,7 @@
                                        }
                                    ],
                        "fieldConfig":  {
-                                           "defaults":  {
+                                           "defaults":  {"thresholds":  {"mode":  "absolute", "steps":  [{"color":  "green", "value":  null}, {"color":  "orange", "value":  1}]},
                                                             "unit":  "short"
                                                         },
                                            "overrides":  [
