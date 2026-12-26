@@ -4,7 +4,7 @@ RailRush is a Django backend for Eid-rush train ticket booking. Two goals drive 
 sold twice, and the system survives the minutes when booking opens (target: 35,000 people at once) on limited
 hardware.
 
-How to read this document: it describes the system as it is in the repository (Phase 8 complete). Each section says
+How to read this document: it describes the system as it is in the repository (Phase 15 complete). Each section says
 where its facts come from. Reasons for the big decisions are in the ADRs (`docs/adr/`), measured numbers are in
 `docs/CAPACITY.md`, and operating procedures are in `docs/RUNBOOK.md`. Things that are not built or not verified are
 listed in "Known gaps" at the end.
@@ -21,21 +21,28 @@ flowchart LR
   worker["worker<br/>Celery, 2 processes"] --> pgb
   worker --> redis
   beat["beat<br/>schedules expiry every 30 s"] --> redis
+  admin["db-roles, migrate, backup<br/>one-shot, as the owner"] --> pg
 ```
 
 Containers (`docker-compose.yml`):
 
 | Service | What it is | Memory limit |
 |---|---|---|
-| nginx | The only service published to the host, on `127.0.0.1:${NGINX_HOST_PORT}` | 256 MB |
+| nginx | The only service published to the host: on `127.0.0.1:${NGINX_HOST_PORT}`, or on 80 and 443 with `docker-compose.prod.yml` | 256 MB |
 | web | Django + DRF under gunicorn (`gthread`, 3 workers x 16 threads), stateless JWT | 1.5 GB |
 | pgbouncer | Connection pooler in front of PostgreSQL (ADR 0004) | 128 MB |
 | postgres | PostgreSQL 16, source of truth for users, catalog, bookings and payments | 1.5 GB |
 | redis | Redis 7, `noeviction`, append-only file synced every second (ADR 0001) | 1 GB (maxmemory 768 MB) |
 | worker | Celery worker, 2 processes | 512 MB |
 | beat | Celery beat, exactly one copy, runs the expiry task every 30 s | 256 MB |
+| db-roles | One-shot: creates or updates `railrush_app`, the restricted role the application connects with (ADR 0011) | 256 MB |
 | migrate | One-shot: applies migrations straight to PostgreSQL before web starts | 512 MB |
+| backup, restore-check | Profile `backup` only: write a database backup, and prove that it can be restored | 256 MB |
 | test | Profile `test` only: the test suite against real PostgreSQL and Redis | none set |
+
+Images are pinned by digest and Python packages by hash (`requirements/*.lock`). Every container has a log size limit.
+web, worker and postgres get enough time on shutdown to finish what they are doing. The worker and beat prove that they
+are alive by touching a file (`config/liveness.py`), which the health checks look at.
 
 Networks: `edge` (nginx, Grafana) is the only one with a route out. `backend` is internal, with no route to the
 internet. `monitor` is internal and holds the observability stack. All containers run with `no-new-privileges`.
@@ -56,11 +63,17 @@ From `deploy/nginx/nginx.conf`:
 - **`X-Forwarded-For` is overwritten** with the real peer address, so a client cannot forge it. Django trusts exactly
   one proxy (`NUM_PROXIES=1`), so throttles see the real client address.
 - Errors that nginx makes itself (403, 429, 502 to 504) use the same JSON envelope as the API.
+- **One request id** is made here, logged, passed to Django in `X-Request-ID` and returned to the client. Every
+  application log line carries it.
+- **HTTPS** ends here in production (`deploy/nginx/tls.conf`: TLS 1.2 and 1.3, HTTP/2, plain HTTP redirects). Do not end
+  TLS at another proxy in front: this nginx decides the client address and the scheme that Django trusts.
+- The address of `web` is looked up again every few seconds, so `web` can be recreated or scaled without touching nginx.
 - Small bodies (64 KB), short timeouts and a method allow-list limit slow-client attacks.
 - There is **no global in-flight cap**: it was tried and rejected (ADR 0008).
 
 App-level throttles are one Redis call each (ADR 0006). Default rates, all overridable with `THROTTLE_*`
 environment variables: anonymous 60 per minute, signed-in user 300, login 10, register 5, token refresh 120,
+password change 5, admin sign-in 10,
 waiting-room join 20, waiting-room "me" 120, hold 30, booking 20, payment webhook 600.
 
 ## 3. Where state lives
@@ -110,7 +123,10 @@ erDiagram
     uuid id
     string provider_ref
     int amount_pkr
+    int received_pkr
     string status
+    string refund_status
+    string refund_reference
   }
 ```
 
@@ -122,6 +138,9 @@ Facts that matter (`apps/bookings/models.py`, `apps/catalog/models.py`):
 - `BookingSeat` has a **partial unique index** on `(run, seat_label)` where `active` is true
   (`uniq_active_seat_per_run`). It is the hard guard against selling a seat twice.
 - `Booking` is unique per `(user, idempotency_key)`. `Payment.provider_ref` is unique.
+- One account may own at most `BOOKING_MAX_SEATS_PER_USER` (4) seats on a run, unpaid and confirmed bookings together.
+  The limit is checked under a lock on the account's row, so parallel requests cannot pass it.
+- Refunds are tracked per payment (`refund_status`), and the database refuses a refund without a reference (ADR 0009).
 - Database check constraints keep totals, prices and amounts above zero, and keep run times in order.
 - With stateless JWT, `request.user` is a `TokenUser`, not a `User` row. Booking code therefore always filters on
   `user_id`.
@@ -167,6 +186,8 @@ sequenceDiagram
    row locks, booking first and payment second, so two requests cannot deadlock on them.
 7. **Expiry.** Celery beat runs `expire_pending_bookings` every 30 seconds. Rows are locked with `skip_locked`, so two
    runs at once are safe.
+8. **Cancelled runs.** Staff set a run to cancelled in the admin. Cached schedules are dropped at once, and
+   `close_cancelled_runs` (every 60 seconds) cancels its unpaid bookings and marks the paid ones for a refund.
 
 ## 6. Booking states
 
@@ -179,13 +200,17 @@ stateDiagram-v2
   expired --> confirmed: late payment and the seats are still free
   expired --> refund_required: late payment and the seats were taken
   cancelled --> refund_required: payment arrives after cancelling
+  confirmed --> refund_required: the run is cancelled
+  refund_required --> refunded: staff record the refund
 ```
 
 - A payment event is applied once: a repeated event for a settled payment is ignored.
-- A second successful payment for an already confirmed booking leaves it confirmed and is logged as
-  `payments.duplicate_charge`.
-- A payment with the wrong amount is marked failed and logged as `payments.amount_mismatch`; the booking is untouched.
-- `refund_required` needs a manual refund. There is no refund flow and no `refunded` state yet (see the runbook).
+- A success that arrives after a failure for the same payment is applied: that money is real.
+- A second successful payment for an already confirmed booking leaves it confirmed, marks that payment for a refund and
+  is logged as `payments.duplicate_charge`.
+- A payment with the wrong amount is marked failed, marked for a refund, and logged as `payments.amount_mismatch`; the booking is untouched.
+- A refund is made by hand at the gateway and recorded in the admin (see the runbook). `railrush_refunds_pending` counts
+  the open ones.
 - `confirmed` and `refund_required` bookings are never expired by the background task. Only unpaid bookings expire.
 
 ## 7. How a double sale is prevented
@@ -221,13 +246,18 @@ Started with `docker-compose.observability.yml` next to the main file (ADR 0007)
 
 ## 9. Security posture
 
-- Stateless JWT (15-minute access tokens, 1-day refresh tokens). Waiting-room passes use their own signing salt, so a
+- Stateless JWT (15-minute access tokens, 1-day refresh tokens). Every token carries the account's session version, so
+  signing out everywhere or changing the password refuses all older refresh tokens (ADR 0010). Waiting-room passes use their own signing salt, so a
   token of another kind is never accepted as a pass.
-- Production settings fail closed: a missing allowed-hosts value stops startup; HSTS and secure cookies are on.
-- Webhooks fail closed without their secret, and the signature check is constant-time.
+- Production settings fail closed: a missing allowed-hosts value, a placeholder or short secret, or the mock gateway
+  without `PAYMENT_ALLOW_MOCK=true` stops startup. HSTS and secure cookies are on.
+- The application's database role can only read and write rows. It cannot change the schema, empty a table or read files
+  (ADR 0011).
+- Sign-in limits, including the admin's sign-in form, are counted atomically, so parallel guesses cannot slip past.
+- Webhooks fail closed without their secret, a second secret can be accepted during a rotation, and the signature check is constant-time.
 - Other people's bookings answer 404, the same as a booking that does not exist.
 - `/internal/metrics` refuses any request that came through nginx.
-- Logs record paths only, never query strings.
+- Logs record paths only, never query strings. Application logs are JSON, so client text cannot forge a line.
 - The security gate (`scripts/security-check.ps1`) runs lint, bandit, a dependency audit, a secrets scan, Django
   checks (including `check --deploy` with production settings), a migration-drift check and the tests.
 
@@ -236,14 +266,16 @@ Started with `docker-compose.observability.yml` next to the main file (ADR 0007)
 Only behaviour that is visible in the code or configuration is listed here.
 
 - **Redis memory is full:** writes fail instead of evicting (`noeviction`). Alert `RedisMemoryHigh` fires at 80%.
-- **Throttle store unreachable:** throttled endpoints answer 503 with a retry hint (ADR 0006).
+- **Redis unreachable:** catalog, waiting-room, hold, booking and sign-in requests answer 503 with `Retry-After` (tested
+  in `apps/common/test_failures.py`). Liveness still answers.
 - **Readiness** (`/api/health/ready/`) checks the database and Redis and is cached for 2 seconds; liveness touches nothing.
-- **The database pool is exhausted:** a request waits up to 10 seconds in PgBouncer and then errors. The API does not
-  yet turn that into a 503.
+- **PostgreSQL or PgBouncer unreachable, or the pool exhausted:** a request waits up to 10 seconds in PgBouncer (5 for a
+  connection) and then answers 503 with `Retry-After`. Lock and statement timeouts (5 and 20 seconds) answer the same way.
 - **beat or worker is down:** unpaid bookings stop expiring, so their seats stay reserved. Starting a payment after
   the deadline is refused, but a payment already in flight can still confirm a booking that is still marked
   `pending_payment`. Alert `ExpiryStalled` fires.
-- **After recreating `web`:** restart nginx, because it keeps the old upstream address.
+- **`web` is recreated:** nginx answers 503 until the new container is up and then finds it by itself. With several
+  web containers the others keep serving.
 
 ## 11. Capacity in one paragraph
 
@@ -256,15 +288,15 @@ sustained for one hot train, so the admission rate must be sized for the real ha
 
 - No soak test of 30 minutes or more on production-like hardware.
 - About 4 ms of CPU per request inside Django alone against 24 to 58 ms under gunicorn load is unexplained.
-- Dependencies use version ranges and there is no lock file with hashes. Base images are pinned by tag, not digest.
 - The admission rate needs a web restart to change, and affects only people who join afterwards.
-- Only a mock payment gateway exists. There is no refund flow and no admin screens for bookings and payments.
+- **Only a mock payment gateway exists.** A real one is a class in `apps/bookings/gateway.py`, and refunds are recorded
+  by hand because there is no gateway to send them to.
+- Backups are periodic dumps: a disk failure can lose everything since the last one. Point-in-time recovery needs WAL
+  archiving or a managed PostgreSQL. PostgreSQL and Redis run as single copies without failover.
+- No password reset by email (needs a mail provider), no email verification and no second factor for staff.
 - No Alertmanager, no nginx metrics, no per-container metrics.
-- No production TLS setup is included (the local stack is plain HTTP; `SECURE_SSL_REDIRECT` is an override).
-- Pool exhaustion is not mapped to 503. Entry-only load shedding is untested.
-- This document does not describe how the hold and waiting-room endpoints answer when Redis is unreachable. That
-  behaviour has not been recorded here and should be tested and added.
-- Unmatched URLs still return Django's default 404 page instead of the JSON error envelope.
+- Entry-only load shedding is untested. The capacity numbers were measured before Phases 10 to 15 and not repeated since.
+- Certificates are not issued or renewed by this repository.
 
 ## 13. Decision records
 
@@ -278,3 +310,6 @@ sustained for one hot train, so the admission rate must be sized for the real ha
 | 0006 | One-call Redis fixed-window throttles |
 | 0007 | Prometheus, Grafana and two exporters for observability |
 | 0008 | No uniform nginx in-flight cap (rejected) |
+| 0009 | Refunds are tracked per payment, and a periodic sweep closes cancelled runs |
+| 0010 | Sessions are revoked with a version number instead of a token blacklist |
+| 0011 | The application connects as a restricted role; backups are verified dumps |

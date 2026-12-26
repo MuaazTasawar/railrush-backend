@@ -45,7 +45,7 @@ Two services bypass PgBouncer: the one-shot `migrate` service and the PostgreSQL
 - `MAX_DB_CONNECTIONS = 40` leaves room in PostgreSQL's 100 for the superuser reserve (3), the exporter (3) and
   migrations. By the same arithmetic, `MAX_CLIENT_CONN = 1000` covers about 20 web containers of 48 threads, plus
   the Celery worker.
-- When all server connections are busy, clients wait up to 10 seconds and then get an error. The API does not yet
-  turn that into a 503; this is on the open list.
+- When all server connections are busy, clients wait up to 10 seconds and then get an error. The API answers
+  that with a 503 and `Retry-After` since Phase 12.
 - Measured cost (`docs/CAPACITY.md`): PgBouncer used 0.012 to 0.044 core-seconds per user depending on the
   machine's speed, which is about 6 to 8% of the whole stack's CPU on the test rig.
