@@ -3,8 +3,8 @@
 A Django backend for Eid-rush train ticket booking. It never sells a seat twice, and it is built to survive the
 minutes when booking opens (design target: 35,000 people at once) on limited hardware.
 
-Status: backend phases 0 to 8 are built and tested; Phase 9 (documentation and CI) is in progress. Measured
-capacity comes from one slow laptop and is documented, with its limits, in `docs/CAPACITY.md`.
+Status: phases 0 to 15 are built and tested. **Not ready to take money:** only a mock payment gateway exists (see "Going
+live" in `docs/RUNBOOK.md`). Measured capacity comes from one slow laptop and is documented, with its limits, in `docs/CAPACITY.md`.
 
 ## What it does
 
@@ -14,7 +14,9 @@ capacity comes from one slow laptop and is documented, with its limits, in `docs
 - Seat holds (up to 4 seats, 5 minutes) that no two people can get at once
 - Bookings and payments: idempotent booking from holds, a mock payment gateway with signed webhooks, and automatic
   expiry of unpaid bookings
+- Refunds tracked per payment, cancelled runs closed automatically, and staff screens for both
 - Metrics, alerts and a Grafana dashboard
+- Verified database backups
 
 ## Stack
 
@@ -30,7 +32,6 @@ Requirements: Docker Desktop, and PowerShell on Windows (the scripts are PowerSh
 
          $b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })
 
-   - Set the PgBouncer image (the tag used so far is `edoburu/pgbouncer:v1.26.0-p0`).
    - If a host port is taken, change `NGINX_HOST_PORT`. The default is 8080; the original build machine uses 8088.
    - `.env` is never committed.
 2. Start the stack:
@@ -46,7 +47,7 @@ Requirements: Docker Desktop, and PowerShell on Windows (the scripts are PowerSh
 
    Grafana is at `http://127.0.0.1:3030`.
 
-After recreating `web`, run `docker compose restart nginx`.
+For a server with HTTPS, see "Going live" in `docs/RUNBOOK.md`.
 
 ## Tests and checks
 
@@ -59,18 +60,24 @@ After recreating `web`, run `docker compose restart nginx`.
 
       .\scripts\security-check.ps1 -Phase <name>
 
+- One full purchase against a running demo stack: `python scripts/stack_smoke.py http://127.0.0.1:8080`
+- Dependencies are locked with hashes. After editing `requirements/base.txt` or `dev.txt`, or to take updates, run
+  `.\scripts\lock.ps1` (`-Upgrade` for updates; needs uv). Install with
+  `pip install --require-hashes -r requirements/dev.lock`.
 - End-to-end smoke scripts per phase are in `scripts\`. Load tests are in `loadtest\` (see its README).
 - Infrastructure checks (compose files, Prometheus rules and their unit tests, nginx syntax, dashboard JSON):
   `.\scripts\infra-check.ps1` (needs Docker).
 - GitHub Actions (`.github/workflows/ci.yml`) runs the security gate against PostgreSQL 16 and Redis 7 service
-  containers, the infrastructure checks, and a weekly audit of `requirements/base.txt`, on every push and pull request.
+  containers, the infrastructure checks, the built stack with a purchase, a backup and a restore (`scripts/ci-stack.sh`),
+  and a vulnerability audit of the packages and the image. It runs on every push and pull request, and weekly.
 
 ## API in one list
 
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/auth/register/`, `login/`, `refresh/` | Accounts and tokens |
-| `GET /api/users/me/` | Current user |
+| `POST /api/auth/logout-all/` | Sign out on every device |
+| `GET, PATCH /api/users/me/`, `POST /api/users/me/password/` | Current user, password change |
 | `GET /api/catalog/stations/`, `runs/`, `runs/<id>/`, `runs/<id>/seats/` | Public catalog and seat map |
 | `GET /api/waitroom/<run>/status/`, `POST .../join/`, `GET .../me/` | Waiting room |
 | `GET, POST /api/holds/<run>/`, `POST .../release/` | Seat holds (need a waiting-room pass) |
@@ -95,4 +102,4 @@ After recreating `web`, run `docker compose restart nginx`.
     docs/        Architecture, ADRs, capacity, runbook, phase reports
     loadtest/    k6 load-test harness and capacity tools
     scripts/     Security gate and smoke tests
-    requirements/ Python dependencies (ranges, no lock file yet)
+    requirements/ Python dependencies: version ranges (.txt) and hashed locks (.lock)

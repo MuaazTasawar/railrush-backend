@@ -76,19 +76,25 @@ try {
     $envLines.Add("POSTGRES_USER=railrush")
     $envLines.Add("POSTGRES_DB=railrush")
     $envLines.Add("POSTGRES_PASSWORD=" + (New-Hex 16))
+    $envLines.Add("POSTGRES_APP_PASSWORD=" + (New-Hex 16))
     $envLines.Add("REDIS_PASSWORD=" + (New-Hex 16))
     $envLines.Add("DJANGO_SECRET_KEY=" + (New-Hex 32))
     $envLines.Add("PAYMENT_WEBHOOK_SECRET=" + (New-Hex 16))
     $envLines.Add("POSTGRES_EXPORTER_PASSWORD=" + (New-Hex 16))
     $envLines.Add("GRAFANA_ADMIN_PASSWORD=" + (New-Hex 16))
-    $envLines.Add("PGBOUNCER_IMAGE=edoburu/pgbouncer:v1.26.0-p0")
+    $envLines.Add("DJANGO_ALLOWED_HOSTS=railrush.example.com")
+    $envLines.Add("PAYMENT_ALLOW_MOCK=true")
+    $envLines.Add("TLS_CERT_DIR=/etc/railrush/certs")
     foreach ($key in $pinned.Keys) { $envLines.Add($key + "=" + $pinned[$key]) }
     [IO.File]::WriteAllText($envFile, (($envLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
 
     Test-Compose "Compose: main stack" @("-f", "docker-compose.yml")
     Test-Compose "Compose: main stack with the test profile" @("--profile", "test", "-f", "docker-compose.yml")
+    Test-Compose "Compose: main stack with the backup profile" @("--profile", "backup", "-f", "docker-compose.yml")
     Test-Compose "Compose: with observability" @("-f", "docker-compose.yml", "-f", "docker-compose.observability.yml")
     Test-Compose "Compose: with load-test overrides" @("-f", "docker-compose.yml", "-f", "docker-compose.loadtest.yml")
+
+    Test-Compose "Compose: production" @("-f", "docker-compose.yml", "-f", "docker-compose.prod.yml")
 
     $promDir = (Resolve-Path (Join-Path $root "deploy/prometheus")).Path
     $promMount = $promDir + ":/etc/prometheus:ro"

@@ -20,7 +20,8 @@ same `THROTTLE_*` settings as before.
 - When the default cache is not Redis (local runs on the in-process cache), the classes behave exactly like DRF's.
 - A Redis error is reported as `DependencyUnavailable`, which the API answers with 503 and a retry hint.
 - The account-level login, register and refresh throttles in `apps/common/throttling.py` still use DRF's
-  `SimpleRateThrottle` and were not converted.
+  `SimpleRateThrottle` and were not converted. (Changed in Phase 11: they use the same atomic counter now, because parallel
+  guesses could slip past the two-step version.)
 
 ## Evidence
 

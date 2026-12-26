@@ -11,9 +11,10 @@ from datetime import UTC, datetime
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotAuthenticated, NotFound
 
-from apps.catalog.models import Fare
+from apps.accounts.models import User
+from apps.catalog.models import Fare, TrainRun
 from apps.common.exceptions import Conflict
 
 from . import holds, seatmap
@@ -104,7 +105,20 @@ def create_booking(user, run_id, key):
     expires_at = _dt(at + settings.BOOKING_PAYMENT_SECONDS)
 
     try:
-        booking = _insert_booking(user_id, run_id, key, rows, total, expires_at)
+        with transaction.atomic():
+            # One booking at a time per account, so the seat limit holds however many requests race.
+            account = User.objects.select_for_update(no_key=True).filter(pk=user_id, is_active=True)
+            if not account.values_list("pk", flat=True).first():
+                raise NotAuthenticated("This account is no longer available.")
+            existing = Booking.objects.filter(user_id=user_id, idempotency_key=key).first()
+            if existing is not None:
+                return _replay(existing, run_id), False
+            # The layout above can be a minute old, so the run's status is read again here.
+            if not TrainRun.objects.filter(pk=run_id, status=TrainRun.Status.SCHEDULED).exists():
+                raise Conflict("Booking is closed for this run.")
+            if seatmap.seats_owned(run_id, user_id) + len(rows) > settings.BOOKING_MAX_SEATS_PER_USER:
+                raise Conflict("You already have the most seats allowed for this run.")
+            booking = _insert_booking(user_id, run_id, key, rows, total, expires_at)
     except IntegrityError as exc:
         # Either the same request raced itself, or a seat was sold in the meantime.
         existing = Booking.objects.filter(user_id=user_id, idempotency_key=key).first()
@@ -134,6 +148,8 @@ def start_payment(user, booking_id):
         booking = _owned_locked(user, booking_id)
         if booking.status != Booking.Status.PENDING_PAYMENT or booking.expires_at <= at_dt:
             raise Conflict("This booking is no longer open for payment.")
+        if not TrainRun.objects.filter(pk=booking.run_id, status=TrainRun.Status.SCHEDULED).exists():
+            raise Conflict("This run was cancelled, so the booking can no longer be paid.")
         payment = booking.payments.filter(status=Payment.Status.INITIATED).first()
         if payment is not None:
             return payment, False
@@ -167,9 +183,15 @@ def _confirm(booking, at_dt):
     booking.save(update_fields=["status", "confirmed_at", "updated_at"])
 
 
-def _settle(booking, at_dt):
+def _require_refund(payment):
+    payment.refund_status = Payment.RefundStatus.REQUIRED
+    payment.save(update_fields=["refund_status", "updated_at"])
+
+
+def _settle(booking, payment, at_dt):
     """A payment succeeded. Decide what that means for the booking, whatever state it is in."""
     if booking.status == Booking.Status.CONFIRMED:
+        _require_refund(payment)
         logger.error("payments.duplicate_charge booking=%s", booking.id)
         return "duplicate_charge"
     if booking.status == Booking.Status.PENDING_PAYMENT:
@@ -180,6 +202,7 @@ def _settle(booking, at_dt):
             with transaction.atomic():
                 BookingSeat.objects.filter(booking=booking).update(active=True)
         except IntegrityError:
+            _require_refund(payment)
             booking.status = Booking.Status.REFUND_REQUIRED
             booking.save(update_fields=["status", "updated_at"])
             logger.error("payments.refund_required booking=%s reason=seats_taken", booking.id)
@@ -187,6 +210,7 @@ def _settle(booking, at_dt):
         _confirm(booking, at_dt)
         return "late_confirmed"
     # Cancelled by the buyer (or already flagged): the money arrived but the booking will not be revived.
+    _require_refund(payment)
     if booking.status != Booking.Status.REFUND_REQUIRED:
         booking.status = Booking.Status.REFUND_REQUIRED
         booking.save(update_fields=["status", "updated_at"])
@@ -205,21 +229,89 @@ def apply_payment_event(provider_ref, succeeded, amount_pkr, payload):
     with transaction.atomic():
         booking = Booking.objects.select_for_update().get(pk=booking_id)
         payment = Payment.objects.select_for_update().get(provider_ref=provider_ref)
-        if payment.status != Payment.Status.INITIATED:
+        # A gateway may report a failure and later a success for the same payment. That money is real,
+        # so it is settled like any other. Everything else that repeats is ignored.
+        recovered = succeeded and payment.status == Payment.Status.FAILED and payment.received_pkr is None
+        if payment.status != Payment.Status.INITIATED and not recovered:
             return "duplicate"
         payment.payload = payload
         if not succeeded:
             payment.status = Payment.Status.FAILED
             payment.save(update_fields=["status", "payload", "updated_at"])
             return "failed"
+        payment.received_pkr = amount_pkr
         if amount_pkr != payment.amount_pkr:
+            # The booking stays unpaid, and whatever was taken has to go back.
             payment.status = Payment.Status.FAILED
-            payment.save(update_fields=["status", "payload", "updated_at"])
+            payment.refund_status = Payment.RefundStatus.REQUIRED
+            payment.save(
+                update_fields=["status", "payload", "received_pkr", "refund_status", "updated_at"]
+            )
             logger.error("payments.amount_mismatch payment=%s", payment.id)
             return "amount_mismatch"
         payment.status = Payment.Status.SUCCEEDED
-        payment.save(update_fields=["status", "payload", "updated_at"])
-        return _settle(booking, at_dt)
+        payment.save(update_fields=["status", "payload", "received_pkr", "updated_at"])
+        return _settle(booking, payment, at_dt)
+
+
+def record_refund(payment_id, reference):
+    """Staff sent the money back at the gateway: write down the reference and close the case."""
+    reference = str(reference).strip()
+    if not 1 <= len(reference) <= 100:
+        raise Conflict("A refund reference of 1 to 100 characters is required.")
+    booking_id = Payment.objects.filter(pk=payment_id).values_list("booking_id", flat=True).first()
+    if booking_id is None:
+        raise NotFound("Unknown payment.")
+    with transaction.atomic():
+        booking = Booking.objects.select_for_update().get(pk=booking_id)
+        payment = Payment.objects.select_for_update().get(pk=payment_id)
+        if payment.refund_status != Payment.RefundStatus.REQUIRED:
+            raise Conflict("This payment is not waiting for a refund.")
+        payment.refund_status = Payment.RefundStatus.REFUNDED
+        payment.refund_reference = reference
+        payment.refunded_at = _dt(holds.now())
+        payment.save(update_fields=["refund_status", "refund_reference", "refunded_at", "updated_at"])
+        still_due = booking.payments.filter(refund_status=Payment.RefundStatus.REQUIRED).exists()
+        if booking.status == Booking.Status.REFUND_REQUIRED and not still_due:
+            booking.status = Booking.Status.REFUNDED
+            booking.save(update_fields=["status", "updated_at"])
+    logger.info("payments.refund_recorded payment=%s booking=%s", payment.id, booking.id)
+    return payment
+
+
+def close_cancelled_runs(batch=500):
+    """Close live bookings on cancelled runs: unpaid ones are cancelled, paid ones need a refund.
+
+    It works from the database state instead of hooking into the cancellation itself, so it also catches
+    a booking or a payment that slipped in at the same moment. Returns how many bookings were closed.
+    """
+    live = (Booking.Status.PENDING_PAYMENT, Booking.Status.CONFIRMED)
+    ids = list(
+        Booking.objects.filter(run__status=TrainRun.Status.CANCELLED, status__in=live)
+        .order_by("created_at")
+        .values_list("pk", flat=True)[:batch]
+    )
+    closed = 0
+    for pk in ids:
+        with transaction.atomic():
+            booking = (
+                Booking.objects.select_for_update(skip_locked=True).filter(pk=pk, status__in=live).first()
+            )
+            if booking is None:
+                continue
+            if booking.status == Booking.Status.CONFIRMED:
+                booking.status = Booking.Status.REFUND_REQUIRED
+                booking.payments.filter(
+                    status=Payment.Status.SUCCEEDED, refund_status=Payment.RefundStatus.NONE
+                ).update(refund_status=Payment.RefundStatus.REQUIRED)
+                logger.error("payments.refund_required booking=%s reason=run_cancelled", booking.id)
+            else:
+                booking.status = Booking.Status.CANCELLED
+            booking.cancelled_at = _dt(holds.now())
+            booking.save(update_fields=["status", "cancelled_at", "updated_at"])
+            BookingSeat.objects.filter(booking=booking, active=True).update(active=False)
+            closed += 1
+    return closed
 
 
 def expire_pending(at, batch=500):

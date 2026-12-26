@@ -9,24 +9,56 @@ name: railrush
 x-app-env: &app-env
   DJANGO_SETTINGS_MODULE: config.settings.prod
   DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}"
+  # Optional: older secret keys during a rotation, and a signing key of its own for access tokens.
+  DJANGO_SECRET_KEY_FALLBACKS: "${DJANGO_SECRET_KEY_FALLBACKS:-}"
+  JWT_SIGNING_KEY: "${JWT_SIGNING_KEY:-}"
   DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:-localhost},web,127.0.0.1"
   DJANGO_ADMIN_URL: "${DJANGO_ADMIN_URL:-admin/}"
   API_DOCS_ENABLED: "false"
-  # Local stack speaks plain HTTP. Set SECURE_SSL_REDIRECT=true in .env once TLS fronts nginx.
+  # Local stack speaks plain HTTP. docker-compose.prod.yml adds HTTPS and switches this on.
   SECURE_SSL_REDIRECT: "${SECURE_SSL_REDIRECT:-false}"
+  CSRF_TRUSTED_ORIGINS: "${CSRF_TRUSTED_ORIGINS:-}"
   # nginx is the single trusted proxy. Without this every client would share one throttle bucket.
   NUM_PROXIES: "1"
-  DATABASE_URL: "postgres://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@pgbouncer:6432/${POSTGRES_DB:?Set POSTGRES_DB in .env}"
+  # The app connects with a role that can only read and write rows (deploy/postgres/app-role.sh).
+  DATABASE_URL: "postgres://railrush_app:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@pgbouncer:6432/${POSTGRES_DB:?Set POSTGRES_DB in .env}"
   REDIS_URL: "redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0"
   CELERY_BROKER_URL: "redis://:${REDIS_PASSWORD}@redis:6379/1"
   LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+  LOG_FORMAT: "${LOG_FORMAT:-json}"
   PAYMENT_PROVIDER: "${PAYMENT_PROVIDER:-mock}"
+  # The mock gateway takes no money, so production settings refuse it unless this is true. Fine on a PC.
+  PAYMENT_ALLOW_MOCK: "${PAYMENT_ALLOW_MOCK:-true}"
   PAYMENT_WEBHOOK_SECRET: "${PAYMENT_WEBHOOK_SECRET:?Set PAYMENT_WEBHOOK_SECRET in .env}"
+  PAYMENT_WEBHOOK_SECRET_PREVIOUS: "${PAYMENT_WEBHOOK_SECRET_PREVIOUS:-}"
   BOOKING_PAYMENT_SECONDS: "${BOOKING_PAYMENT_SECONDS:-600}"
+  BOOKING_MAX_SEATS_PER_USER: "${BOOKING_MAX_SEATS_PER_USER:-4}"
   # Per run: every run has its own queue. Size it from docs/CAPACITY.md (50 suits a large deployment, not a small one).
   WAITROOM_ADMIT_PER_SECOND: "${WAITROOM_ADMIT_PER_SECOND:-50}"
   # One Redis call per throttle; set false to use DRF's own cache-based throttles.
   FAST_THROTTLES: "${FAST_THROTTLES:-true}"
+
+# Without a limit Docker keeps every log line until the disk is full.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+# Containers that administer the database. They connect straight to PostgreSQL as its owner.
+x-pg-admin: &pg-admin
+  logging: *logging
+  image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+  restart: "no"
+  depends_on:
+    postgres:
+      condition: service_healthy
+  mem_limit: 256m
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  networks: [backend]
 
 x-hardening: &hardening
   read_only: true
@@ -39,7 +71,8 @@ x-hardening: &hardening
 
 services:
   postgres:
-    image: postgres:16-alpine
+    logging: *logging
+    image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
     restart: unless-stopped
     command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
     environment:
@@ -52,10 +85,12 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      # Over TCP on purpose: while a new database is being set up, a temporary server answers on the Unix socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 3s
       retries: 20
+    stop_grace_period: 60s
     mem_limit: 1536m
     shm_size: 256m
     security_opt:
@@ -63,10 +98,12 @@ services:
     networks: [backend]
 
   pgbouncer:
-    image: "${PGBOUNCER_IMAGE:?Run the Phase 2 bootstrap block first (it picks a PgBouncer image)}"
+    logging: *logging
+    image: "${PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.26.0-p0@sha256:b17551c776ef7e5769ef80b956d20f85e2fd25dd8912d31d58f782aad495b711}"
     restart: unless-stopped
     environment:
-      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      DATABASE_URL: "postgres://railrush_app:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB}"
+      HEALTH_DB: "${POSTGRES_DB}"
       LISTEN_PORT: "6432"
       AUTH_TYPE: scram-sha-256
       POOL_MODE: transaction
@@ -83,10 +120,10 @@ services:
       LOG_CONNECTIONS: "0"
       LOG_DISCONNECTIONS: "0"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U railrush_app -d \"$$HEALTH_DB\""]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -98,7 +135,8 @@ services:
     networks: [backend]
 
   redis:
-    image: redis:7-alpine
+    logging: *logging
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     user: redis
     command: ["redis-server", "/usr/local/etc/redis/redis.conf", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
@@ -116,27 +154,43 @@ services:
     <<: *hardening
     networks: [backend]
 
+  # One-shot: creates the application's restricted role, or updates its password.
+  db-roles:
+    <<: *pg-admin
+    command: ["sh", "/scripts/app-role.sh"]
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB}"
+      POSTGRES_APP_USER: railrush_app
+      POSTGRES_APP_PASSWORD: "${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}"
+    volumes:
+      - ./deploy/postgres/app-role.sh:/scripts/app-role.sh:ro
+
   # One-shot: applies migrations straight to PostgreSQL (not through PgBouncer) before the app starts.
   migrate:
-    image: railrush-web
+    logging: *logging
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: never
     command: ["python", "manage.py", "migrate", "--noinput"]
     environment:
       <<: *app-env
-      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      # A long migration must not hit the statement timeout. The lock timeout stays: a blocked migration gives up.
+      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?options=-c%20statement_timeout%3D0"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
     restart: "no"
     mem_limit: 512m
     <<: *hardening
     networks: [backend]
 
   web:
+    logging: *logging
     build:
       context: .
       target: runtime
-    image: railrush-web
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: build
     restart: unless-stopped
     # Phase 8 compares process models by changing these three variables in .env.
@@ -163,6 +217,8 @@ services:
       timeout: 5s
       retries: 6
       start_period: 20s
+    # Longer than gunicorn's graceful_timeout (30 s), so requests in flight finish during a deploy.
+    stop_grace_period: 35s
     mem_limit: 1536m
     pids_limit: 1024
     ulimits:
@@ -173,22 +229,28 @@ services:
     networks: [backend]
 
   worker:
-    image: railrush-web
+    logging: *logging
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: never
     restart: unless-stopped
     command: ["celery", "-A", "config", "worker", "--loglevel=INFO", "--concurrency=2", "--max-tasks-per-child=500"]
-    environment: *app-env
+    environment:
+      <<: *app-env
+      LIVENESS_FILE: /tmp/alive
     depends_on:
       pgbouncer:
         condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "celery -A config inspect ping --timeout 5 > /dev/null 2>&1"]
-      interval: 60s
-      timeout: 15s
+      # Touched with every heartbeat (config/liveness.py). Healthy means: touched within the last minute.
+      test: &alive ["CMD-SHELL", "find /tmp/alive -mmin -1 | grep -q ."]
+      interval: 15s
+      timeout: 5s
       retries: 3
-      start_period: 40s
+      start_period: 60s
+    # Longer than the task time limit (60 s).
+    stop_grace_period: 70s
     mem_limit: 512m
     <<: *hardening
     networks: [backend]
@@ -196,20 +258,30 @@ services:
   # Celery beat: the clock that expires unpaid bookings every 30 seconds. Run exactly one copy.
   # Its schedule file lives in tmpfs because the container filesystem is read-only.
   beat:
-    image: railrush-web
+    logging: *logging
+    image: "${RAILRUSH_IMAGE:-railrush-web}"
     pull_policy: never
     restart: unless-stopped
-    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule", "--pidfile="]
-    environment: *app-env
+    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule", "--pidfile=", "--scheduler=config.liveness:LiveScheduler"]
+    environment:
+      <<: *app-env
+      LIVENESS_FILE: /tmp/alive
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: *alive
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     mem_limit: 256m
     <<: *hardening
     networks: [backend]
 
   nginx:
-    image: nginxinc/nginx-unprivileged:stable-alpine
+    logging: *logging
+    image: nginxinc/nginx-unprivileged:stable-alpine@sha256:782bb89768cc87b7f95c18b95baa1af250e5d451f26794f59363540161147c01
     restart: unless-stopped
     ports:
       - "127.0.0.1:${NGINX_HOST_PORT:-8080}:8080"
@@ -240,9 +312,38 @@ services:
       - no-new-privileges:true
     networks: [edge, backend]
 
+  # Full database backup into BACKUP_DIR, and the proof that the newest one can be restored:
+  #   docker compose --profile backup run --rm backup
+  #   docker compose --profile backup run --rm restore-check
+  backup:
+    <<: *pg-admin
+    profiles: ["backup"]
+    # Root in the container, but BACKUP_DIR usually belongs to another user on the host.
+    cap_add: [DAC_OVERRIDE]
+    entrypoint: ["sh", "/scripts/backup.sh"]
+    environment: &backup-env
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB}"
+      BACKUP_KEEP_DAYS: "${BACKUP_KEEP_DAYS:-14}"
+    volumes:
+      - ./deploy/postgres/backup.sh:/scripts/backup.sh:ro
+      - "${BACKUP_DIR:-./backups}:/backups"
+
+  restore-check:
+    <<: *pg-admin
+    profiles: ["backup"]
+    cap_add: [DAC_OVERRIDE]
+    entrypoint: ["sh", "/scripts/restore-check.sh"]
+    environment: *backup-env
+    volumes:
+      - ./deploy/postgres/restore-check.sh:/scripts/restore-check.sh:ro
+      - "${BACKUP_DIR:-./backups}:/backups:ro"
+
   # Runs the whole test suite against real PostgreSQL and Redis:
   #   docker compose --profile test run --rm test
   test:
+    logging: *logging
     build:
       context: .
       target: test

@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
-from django.contrib.auth.forms import UserChangeForm, UserCreationForm
+from django.contrib.auth.forms import AdminPasswordChangeForm, UserChangeForm, UserCreationForm
 
 from .models import User
 
@@ -17,10 +17,21 @@ class UserUpdateForm(UserChangeForm):
         fields = "__all__"
 
 
+class StaffPasswordChangeForm(AdminPasswordChangeForm):
+    """Setting someone's password also signs them out everywhere."""
+
+    def save(self, commit=True):
+        user = super().save(commit)
+        if commit:
+            user.revoke_sessions()
+        return user
+
+
 @admin.register(User)
 class UserAdmin(DjangoUserAdmin):
     form = UserUpdateForm
     add_form = UserCreateForm
+    change_password_form = StaffPasswordChangeForm
     ordering = ("email",)
     list_display = ("email", "full_name", "is_active", "is_staff", "date_joined")
     search_fields = ("email", "full_name")

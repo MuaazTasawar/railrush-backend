@@ -21,6 +21,7 @@ from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.exceptions import NotFound
 
+from apps.catalog.cachekeys import run_info_key
 from apps.catalog.models import TrainRun
 from apps.common.exceptions import DependencyUnavailable
 from apps.common.redis import get_redis
@@ -99,7 +100,7 @@ def admit_interval():
 
 def get_run_info(run_id):
     """The run's schedule, cached briefly so a rush costs the database almost nothing."""
-    key = f"wr:runinfo:{run_id}"
+    key = run_info_key(run_id)
     cached = cache.get(key)
     if cached == "missing":
         raise NotFound("Run not found.")

@@ -12,8 +12,15 @@ x-obs-hardening: &obs-hardening
   security_opt:
     - no-new-privileges:true
 
+x-obs-logging: &obs-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   prometheus:
+    logging: *obs-logging
     image: "${PROMETHEUS_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
     restart: unless-stopped
     command:
@@ -36,6 +43,7 @@ services:
     networks: [backend, monitor]
 
   redis-exporter:
+    logging: *obs-logging
     image: "${REDIS_EXPORTER_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
     restart: unless-stopped
     environment:
@@ -46,6 +54,7 @@ services:
     networks: [backend]
 
   postgres-exporter:
+    logging: *obs-logging
     image: "${POSTGRES_EXPORTER_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
     restart: unless-stopped
     environment:
@@ -60,6 +69,7 @@ services:
     networks: [backend]
 
   grafana:
+    logging: *obs-logging
     image: "${GRAFANA_IMAGE:?Run the observability bootstrap first (it pins image digests in .env)}"
     restart: unless-stopped
     environment:

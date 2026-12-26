@@ -97,13 +97,14 @@ class HoldsView(APIView):
         sold = seatmap.booked_labels(run_id)
         blocked = [seat for seat in seats if seat in sold]
         if not blocked:
-            result = holds.hold(run_id, request.user.id, seats, at)
+            owned = seatmap.seats_owned(run_id, request.user.id)
+            result = holds.hold(run_id, request.user.id, seats, at, already_booked=owned)
             if result.status == holds.UNAVAILABLE:
                 blocked = [seat for seat in seats if seat in set(result.unavailable)]
             elif result.status == holds.LIMIT:
                 return _conflict(
                     "hold_limit_reached",
-                    "You are already holding the most seats allowed for this run.",
+                    "You already have the most seats allowed for this run.",
                     {"max_seats": settings.HOLD_MAX_SEATS_PER_USER},
                 )
         if blocked:
