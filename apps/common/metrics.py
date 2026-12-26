@@ -97,6 +97,12 @@ class StateCollector:
         for status in Payment.Status.values:
             payments.add_metric([status], payment_counts.get(status, 0))
 
+        refunds_due = GaugeMetricFamily(
+            "railrush_refunds_pending",
+            "Payments whose money has to be sent back and is not recorded as refunded yet.",
+            value=Payment.objects.filter(refund_status=Payment.RefundStatus.REQUIRED).count(),
+        )
+
         runs = list(
             TrainRun.objects.filter(
                 status=TrainRun.Status.SCHEDULED,
@@ -106,7 +112,7 @@ class StateCollector:
             .order_by("booking_opens_at")
             .values_list("pk", flat=True)[:MAX_RUNS]
         )
-        return [bookings, overdue_family, payments], runs
+        return [bookings, overdue_family, payments, refunds_due], runs
 
     def _queues(self, runs):
         from apps.bookings import holds

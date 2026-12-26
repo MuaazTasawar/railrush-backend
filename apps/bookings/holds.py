@@ -120,8 +120,15 @@ def _user_key(run_id, user_id):
     return f"{settings.HOLD_KEY_PREFIX}:{{{run_id}}}:u:{user_id}"
 
 
-def hold(run_id, user_id, labels, at):
-    """Hold every seat in labels for the user, or none of them."""
+def hold(run_id, user_id, labels, at, already_booked=0):
+    """Hold every seat in labels for the user, or none of them.
+
+    Seats the user already booked on this run count towards the limit, so booking and holding again
+    cannot be used to collect more seats than one person may have.
+    """
+    limit = min(
+        settings.HOLD_MAX_SEATS_PER_USER, max(0, settings.BOOKING_MAX_SEATS_PER_USER - already_booked)
+    )
     z_key, owner_key = _run_keys(run_id)
     script = get_redis().register_script(HOLD_LUA)
     reply = script(
@@ -129,7 +136,7 @@ def hold(run_id, user_id, labels, at):
         args=[
             at,
             settings.HOLD_SECONDS,
-            settings.HOLD_MAX_SEATS_PER_USER,
+            limit,
             str(user_id),
             KEY_GRACE_SECONDS,
             *labels,

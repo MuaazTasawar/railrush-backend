@@ -78,13 +78,13 @@ groups:
           summary: "Unpaid bookings are not expiring"
           description: "Bookings are more than 2 minutes past their payment deadline and still unpaid for 5 minutes. Check the beat and worker containers."
       - alert: RefundRequired
-        expr: railrush_bookings{status="refund_required"} > 0
+        expr: railrush_refunds_pending > 0
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "A booking needs a manual refund"
-          description: "At least one booking is in refund_required. See the runbook section on refunds."
+          summary: "A payment needs a manual refund"
+          description: "At least one payment is waiting for a refund. See the runbook section on refunds."
       - alert: PaymentEventProblems
         expr: sum(increase(railrush_payment_events_total{result=~"amount_mismatch|refund_required|duplicate_charge"}[15m])) > 0
         labels:

@@ -232,6 +232,8 @@ HOLD_KEY_PREFIX = env("HOLD_KEY_PREFIX", default="hold")
 # --- Bookings and payments --------------------------------------------------
 # A booking reserves its seats in the database for this long while the buyer pays.
 BOOKING_PAYMENT_SECONDS = env.int("BOOKING_PAYMENT_SECONDS", default=600)
+# Seats one account may own on one run, unpaid and confirmed bookings together.
+BOOKING_MAX_SEATS_PER_USER = env.int("BOOKING_MAX_SEATS_PER_USER", default=HOLD_MAX_SEATS_PER_USER)
 PAYMENT_PROVIDER = env("PAYMENT_PROVIDER", default="mock")
 # Shared secret the gateway signs webhooks with (HMAC-SHA256 of the raw body). Empty = webhooks refused.
 PAYMENT_WEBHOOK_SECRET = env("PAYMENT_WEBHOOK_SECRET", default="")
@@ -243,5 +245,13 @@ CELERY_BEAT_SCHEDULE = {
     "expire-pending-bookings": {
         "task": "apps.bookings.tasks.expire_pending_bookings",
         "schedule": 30.0,
+        # A run that was not picked up before the next one is due is dropped, so a stopped worker
+        # does not come back to a pile of identical tasks.
+        "options": {"expires": 30},
+    },
+    "close-cancelled-runs": {
+        "task": "apps.bookings.tasks.close_cancelled_runs",
+        "schedule": 60.0,
+        "options": {"expires": 60},
     },
 }

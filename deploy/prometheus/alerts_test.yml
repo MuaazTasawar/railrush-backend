@@ -23,10 +23,10 @@ tests:
               summary: "Unpaid bookings are not expiring"
               description: "Bookings are more than 2 minutes past their payment deadline and still unpaid for 5 minutes. Check the beat and worker containers."
 
-  # A single refund_required booking alerts; confirmed bookings do not.
+  # A single payment waiting for its refund alerts; confirmed bookings do not.
   - interval: 1m
     input_series:
-      - series: 'railrush_bookings{status="refund_required"}'
+      - series: 'railrush_refunds_pending'
         values: '0 0 1 1 1 1 1 1 1 1'
       - series: 'railrush_bookings{status="confirmed"}'
         values: '5 5 5 5 5 5 5 5 5 5'
@@ -36,10 +36,9 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              status: refund_required
             exp_annotations:
-              summary: "A booking needs a manual refund"
-              description: "At least one booking is in refund_required. See the runbook section on refunds."
+              summary: "A payment needs a manual refund"
+              description: "At least one payment is waiting for a refund. See the runbook section on refunds."
 
   # About 9 percent server errors at 1.1 requests per second fires.
   - interval: 1m

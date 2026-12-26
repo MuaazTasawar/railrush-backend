@@ -13,6 +13,7 @@ from django.core.cache import cache
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound
 
+from apps.catalog.cachekeys import run_layout_key
 from apps.catalog.models import Coach, SeatClass, TrainRun
 from apps.waitroom.services import iso
 
@@ -43,7 +44,7 @@ class RunLayout:
 
 def get_layout(run_id):
     """The run's schedule and coach layout, cached briefly so a rush costs the database little."""
-    key = f"bk:layout:{run_id}"
+    key = run_layout_key(run_id)
     cached = cache.get(key)
     if cached == "missing":
         raise NotFound("Run not found.")
@@ -110,6 +111,11 @@ def booked_labels(run_id):
     return frozenset(
         BookingSeat.objects.filter(run_id=run_id, active=True).values_list("seat_label", flat=True)
     )
+
+
+def seats_owned(run_id, user_id):
+    """How many seats of this run the user already has in unpaid or confirmed bookings."""
+    return BookingSeat.objects.filter(run_id=run_id, active=True, booking__user_id=user_id).count()
 
 
 def _seat_order(label):
