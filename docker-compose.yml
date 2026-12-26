@@ -9,6 +9,9 @@ name: railrush
 x-app-env: &app-env
   DJANGO_SETTINGS_MODULE: config.settings.prod
   DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}"
+  # Optional: older secret keys during a rotation, and a signing key of its own for access tokens.
+  DJANGO_SECRET_KEY_FALLBACKS: "${DJANGO_SECRET_KEY_FALLBACKS:-}"
+  JWT_SIGNING_KEY: "${JWT_SIGNING_KEY:-}"
   DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:-localhost},web,127.0.0.1"
   DJANGO_ADMIN_URL: "${DJANGO_ADMIN_URL:-admin/}"
   API_DOCS_ENABLED: "false"
@@ -21,7 +24,10 @@ x-app-env: &app-env
   CELERY_BROKER_URL: "redis://:${REDIS_PASSWORD}@redis:6379/1"
   LOG_LEVEL: "${LOG_LEVEL:-INFO}"
   PAYMENT_PROVIDER: "${PAYMENT_PROVIDER:-mock}"
+  # The mock gateway takes no money, so production settings refuse it unless this is true. Fine on a PC.
+  PAYMENT_ALLOW_MOCK: "${PAYMENT_ALLOW_MOCK:-true}"
   PAYMENT_WEBHOOK_SECRET: "${PAYMENT_WEBHOOK_SECRET:?Set PAYMENT_WEBHOOK_SECRET in .env}"
+  PAYMENT_WEBHOOK_SECRET_PREVIOUS: "${PAYMENT_WEBHOOK_SECRET_PREVIOUS:-}"
   BOOKING_PAYMENT_SECONDS: "${BOOKING_PAYMENT_SECONDS:-600}"
   BOOKING_MAX_SEATS_PER_USER: "${BOOKING_MAX_SEATS_PER_USER:-4}"
   # Per run: every run has its own queue. Size it from docs/CAPACITY.md (50 suits a large deployment, not a small one).

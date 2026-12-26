@@ -17,7 +17,7 @@ from apps.common.exceptions import Conflict
 
 from . import booking_services as services
 from . import booking_tasks as tasks
-from . import holds, seatmap
+from . import gateway, holds, seatmap
 from .models import Booking, BookingSeat, Payment
 
 # Shared fixtures and helpers of the booking tests.
@@ -285,3 +285,15 @@ def test_staff_record_a_refund_on_the_payment_screen(staff, api, run, make_user,
     staff.post(url, {"refund_reference": "RF-78"})
     payment.refresh_from_db()
     assert payment.refund_reference == "RF-77"
+
+
+# ---------------------------------------------------------------- webhook secret rotation
+
+
+def test_the_previous_webhook_secret_works_only_while_it_is_set(api, settings, run, make_user, seed):
+    payment = make_payment(seed(make_user(1), run))
+    raw = event(payment)
+    signature = gateway.sign("the-old-secret", raw)
+    assert post_webhook(api, raw, signature).status_code == 400
+    settings.PAYMENT_WEBHOOK_SECRET_PREVIOUS = "the-old-secret"  # pragma: allowlist secret
+    assert post_webhook(api, raw, signature).json()["result"] == "confirmed"

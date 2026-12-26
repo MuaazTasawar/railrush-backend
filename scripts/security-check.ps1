@@ -133,6 +133,10 @@ $prodEnv = @{
     DJANGO_ALLOWED_HOSTS   = "railrush.example.com"
     # Pinned so a local-only value in .env can never hide or fake a production setting.
     SECURE_SSL_REDIRECT    = "true"
+    # Only the mock gateway exists, and production settings refuse it without this.
+    PAYMENT_PROVIDER       = "mock"
+    PAYMENT_ALLOW_MOCK     = "true"
+    PAYMENT_WEBHOOK_SECRET = (& $py -c "import secrets; print(secrets.token_hex(32))")
 }
 Invoke-Check "Django deploy check (prod settings)" {
     Invoke-WithEnv $prodEnv { & $py manage.py check --deploy --fail-level WARNING }

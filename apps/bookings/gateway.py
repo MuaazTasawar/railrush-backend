@@ -21,12 +21,14 @@ def sign(secret, raw_body):
 
 def signature_is_valid(raw_body, signature):
     """Constant-time check of the webhook signature. A missing secret or signature never passes."""
-    secret = settings.PAYMENT_WEBHOOK_SECRET
-    if not secret or not signature:
+    if not settings.PAYMENT_WEBHOOK_SECRET or not signature:
         return False
-    expected = sign(secret, raw_body).encode("ascii")
     received = str(signature).strip().lower().encode("utf-8")
-    return hmac.compare_digest(expected, received)
+    valid = False
+    for secret in (settings.PAYMENT_WEBHOOK_SECRET, settings.PAYMENT_WEBHOOK_SECRET_PREVIOUS):
+        if secret:
+            valid |= hmac.compare_digest(sign(secret, raw_body).encode("ascii"), received)
+    return valid
 
 
 class MockGateway:

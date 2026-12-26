@@ -17,6 +17,8 @@ if _env_file.exists():
 
 # --- Core -------------------------------------------------------------------
 SECRET_KEY = env("DJANGO_SECRET_KEY")  # required on purpose: no default, so the app fails closed
+# Older keys that still verify waiting-room passes and admin sessions while SECRET_KEY is being rotated.
+SECRET_KEY_FALLBACKS = env.list("DJANGO_SECRET_KEY_FALLBACKS", default=[])
 DEBUG = env.bool("DJANGO_DEBUG", default=False)
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS", default=[])
 ADMIN_URL = env("DJANGO_ADMIN_URL", default="admin/")
@@ -120,13 +122,16 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
+# A key of its own lets tokens and Django's other signatures be rotated separately.
+JWT_SIGNING_KEY = env("JWT_SIGNING_KEY", default="") or SECRET_KEY
+
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=env.int("JWT_ACCESS_MINUTES", default=15)),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=env.int("JWT_REFRESH_DAYS", default=1)),
     "ROTATE_REFRESH_TOKENS": False,
     "UPDATE_LAST_LOGIN": False,
     "ALGORITHM": "HS256",
-    "SIGNING_KEY": SECRET_KEY,
+    "SIGNING_KEY": JWT_SIGNING_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -237,6 +242,8 @@ BOOKING_MAX_SEATS_PER_USER = env.int("BOOKING_MAX_SEATS_PER_USER", default=HOLD_
 PAYMENT_PROVIDER = env("PAYMENT_PROVIDER", default="mock")
 # Shared secret the gateway signs webhooks with (HMAC-SHA256 of the raw body). Empty = webhooks refused.
 PAYMENT_WEBHOOK_SECRET = env("PAYMENT_WEBHOOK_SECRET", default="")
+# Also accepted while the gateway is being switched to a new secret. Empty at all other times.
+PAYMENT_WEBHOOK_SECRET_PREVIOUS = env("PAYMENT_WEBHOOK_SECRET_PREVIOUS", default="")
 THROTTLE_BOOKING = env("THROTTLE_BOOKING", default="20/min")
 THROTTLE_PAYMENT_WEBHOOK = env("THROTTLE_PAYMENT_WEBHOOK", default="600/min")
 # One Redis call per throttle (see apps/common/fast_throttle.py). Set false to use DRF's own cache-based throttles.
