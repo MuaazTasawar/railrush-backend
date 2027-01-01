@@ -55,7 +55,7 @@ jobs:
       REQUIRE_REDIS_TESTS: "1"
       PYTEST_ADDOPTS: "--cov=apps --cov-report=term:skip-covered --cov-fail-under=90"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
@@ -79,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Compose files, Prometheus rules, nginx syntax, dashboard JSON
         run: pwsh -NoProfile -File ./scripts/infra-check.ps1
 
@@ -97,7 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
